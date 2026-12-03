@@ -8,10 +8,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$tmp_dir/bin" "$tmp_dir/artifacts" "$tmp_dir/sources"
+mkdir -p "$tmp_dir/bin" "$tmp_dir/artifacts" "$tmp_dir/sources" "$tmp_dir/key-gnupg" "$tmp_dir/rpm-payload/etc/pki/rpm-gpg"
+chmod 0700 "$tmp_dir/key-gnupg"
 artifacts="$tmp_dir/artifacts"
 sources="$tmp_dir/sources"
 key_b64="$(tr -d '\r\n' < "$repo_root/scripts/codex-linux-repository-key.b64")"
+if ! base64 --decode < "$repo_root/scripts/codex-linux-repository-key.b64" > "$tmp_dir/key.gpg" 2>/dev/null; then
+  base64 -D < "$repo_root/scripts/codex-linux-repository-key.b64" > "$tmp_dir/key.gpg"
+fi
+gpg --homedir "$tmp_dir/key-gnupg" --batch --import "$tmp_dir/key.gpg" >/dev/null 2>&1
+gpg --homedir "$tmp_dir/key-gnupg" --batch --armor --export 3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4 \
+  > "$tmp_dir/rpm-payload/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4.asc"
+cp "$tmp_dir/rpm-payload/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4.asc" \
+  "$tmp_dir/rpm-payload/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt"
+(
+  cd "$tmp_dir/rpm-payload"
+  find . | LC_ALL=C sort | cpio -o -H newc --quiet > "$tmp_dir/rpm-payload.cpio"
+)
 
 printf 'deb-x64' > "$sources/chatgpt_26.803.81509_amd64.deb"
 printf 'deb-arm64' > "$sources/chatgpt_26.803.81509_arm64.deb"
@@ -154,16 +167,34 @@ if [[ "$1" == '-qp' && "$2" == '--queryformat' ]]; then
   [[ "$file" == *.x86_64.rpm ]] && arch=x86_64
   printf 'chatgpt\t26.803.81509\t1\t%s\thttps://developers.openai.com/codex/app\tChatGPT by OpenAI\topenai.com\tRSA/SHA512, fixture, Key ID 4a3b4a566c4660e4' "$arch"
 elif [[ "$1" == '-qpl' ]]; then
+  file="${@: -1}"
   printf '%s\n' '/usr/bin/chatgpt' '/usr/lib/chatgpt/codex-launcher'
+  if [[ "${FIXTURE_RPM_KEY_MODE:-modern-x64}" != "none" ]] && [[ "$file" == *.x86_64.rpm || "${FIXTURE_RPM_KEY_MODE:-modern-x64}" == "modern-all" ]]; then
+    printf '%s\n' \
+      '/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt' \
+      '/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4.asc'
+  fi
   for ((i = 0; i < 10000; i++)); do
     printf '/usr/lib/chatgpt/fixture-%05d\n' "$i"
   done
 elif [[ "$1" == '-qp' && "$2" == '--scripts' ]]; then
-  printf "SIGNING_KEY_BASE64='%s'\n" "${FIXTURE_KEY_B64:?}"
+  file="${@: -1}"
+  if [[ "${FIXTURE_RPM_KEY_MODE:-modern-x64}" == "none" || "${FIXTURE_RPM_KEY_MODE:-modern-x64}" == "modern-all" || "$file" == *.x86_64.rpm ]]; then
+    printf '#!/bin/sh\nupdate-desktop-database >/dev/null 2>&1 || true\n'
+  else
+    printf "SIGNING_KEY_BASE64='%s'\n" "${FIXTURE_KEY_B64:?}"
+  fi
 else
   echo "unexpected rpm mock command: $*" >&2
   exit 1
 fi
+SH
+
+cat > "$tmp_dir/bin/rpm2cpio" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ -f "${1:-}" ]] || { echo "mock rpm2cpio missing file: ${1:-}" >&2; exit 1; }
+cat "${FIXTURE_RPM_CPIO:?}"
 SH
 
 cat > "$tmp_dir/bin/rpmkeys" <<'SH'
@@ -179,15 +210,67 @@ fi
 echo "unexpected rpmkeys mock command: $*" >&2
 exit 1
 SH
-chmod +x "$tmp_dir/bin/dpkg-deb" "$tmp_dir/bin/rpm" "$tmp_dir/bin/rpmkeys"
+chmod +x "$tmp_dir/bin/dpkg-deb" "$tmp_dir/bin/rpm" "$tmp_dir/bin/rpm2cpio" "$tmp_dir/bin/rpmkeys"
 
-env \
-  PATH="$tmp_dir/bin:$PATH" \
-  FIXTURE_KEY_B64="$key_b64" \
-  bash "$repo_root/scripts/verify-linux-preview.sh" \
-    "$tmp_dir/probe-manifest.json" \
-    "$artifacts" \
-    "$artifacts/linux-identity.json" > "$tmp_dir/verify.log"
+(
+  cd "$tmp_dir"
+  env \
+    PATH="$tmp_dir/bin:$PATH" \
+    FIXTURE_KEY_B64="$key_b64" \
+    FIXTURE_RPM_CPIO="$tmp_dir/rpm-payload.cpio" \
+    bash "$repo_root/scripts/verify-linux-preview.sh" \
+      probe-manifest.json \
+      artifacts \
+      artifacts/linux-identity.json > verify.log
+)
+
+set +e
+missing_key_output="$(
+  env \
+    PATH="$tmp_dir/bin:$PATH" \
+    FIXTURE_KEY_B64="$key_b64" \
+    FIXTURE_RPM_KEY_MODE="none" \
+    FIXTURE_RPM_CPIO="$tmp_dir/rpm-payload.cpio" \
+    bash "$repo_root/scripts/verify-linux-preview.sh" \
+      "$tmp_dir/probe-manifest.json" \
+      "$artifacts" \
+      "$tmp_dir/missing-key-identity.json" 2>&1
+)"
+missing_key_status=$?
+set -e
+if [[ "$missing_key_status" -eq 0 ]] || ! grep -Fq 'does not embed the Codex Linux repository key' <<< "$missing_key_output"; then
+  echo "Expected RPM without embedded or packaged repository key to fail closed." >&2
+  printf '%s\n' "$missing_key_output" >&2
+  exit 1
+fi
+
+mkdir -p "$tmp_dir/bad-rpm-payload/etc/pki/rpm-gpg"
+cp "$tmp_dir/rpm-payload/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4.asc" \
+  "$tmp_dir/bad-rpm-payload/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4.asc"
+printf 'tampered-key\n' > "$tmp_dir/bad-rpm-payload/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt"
+(
+  cd "$tmp_dir/bad-rpm-payload"
+  find . | LC_ALL=C sort | cpio -o -H newc --quiet > "$tmp_dir/bad-rpm-payload.cpio"
+)
+set +e
+bad_key_output="$(
+  env \
+    PATH="$tmp_dir/bin:$PATH" \
+    FIXTURE_KEY_B64="$key_b64" \
+    FIXTURE_RPM_KEY_MODE="modern-all" \
+    FIXTURE_RPM_CPIO="$tmp_dir/bad-rpm-payload.cpio" \
+    bash "$repo_root/scripts/verify-linux-preview.sh" \
+      "$tmp_dir/probe-manifest.json" \
+      "$artifacts" \
+      "$tmp_dir/bad-key-identity.json" 2>&1
+)"
+bad_key_status=$?
+set -e
+if [[ "$bad_key_status" -eq 0 ]] || ! grep -Fq 'repository signing key identity mismatch' <<< "$bad_key_output"; then
+  echo "Expected tampered packaged RPM key to fail closed." >&2
+  printf '%s\n' "$bad_key_output" >&2
+  exit 1
+fi
 
 jq -e '
   .channel == "linux-preview"

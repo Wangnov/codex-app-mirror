@@ -9,7 +9,7 @@ key_b64_file="${CODEX_LINUX_REPOSITORY_KEY_FILE:-$repo_root/scripts/codex-linux-
 expected_key_fingerprint="3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"
 expected_key_sha256="23e2cfbdef6afe95505f9e95a2cb63585da7ffe9b06a51ec08a32407c847d596"
 
-for command in base64 dpkg-deb gpg jq rpm rpmkeys sha256sum; do
+for command in base64 cpio dpkg-deb gpg jq rpm rpm2cpio rpmkeys sha256sum; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "Missing required command: $command" >&2
     exit 1
@@ -60,7 +60,7 @@ key_identity() {
   local label="$2"
   local sha fingerprint
   sha="$(sha256sum "$key_file" | awk '{print tolower($1)}')"
-  fingerprint="$(gpg --batch --show-keys --with-colons "$key_file" 2>/dev/null | awk -F: '$1 == "fpr" {print toupper($10); exit}')"
+  fingerprint="$(gpg --batch --show-keys --with-colons "$key_file" 2>/dev/null | awk -F: '$1 == "fpr" {print toupper($10); exit}' || true)"
   if [[ "$sha" != "$expected_key_sha256" || "$fingerprint" != "$expected_key_fingerprint" ]]; then
     echo "$label repository signing key identity mismatch." >&2
     exit 1
@@ -97,6 +97,74 @@ verify_embedded_key() {
   fi
   decode_base64_text "$key_b64" "$tmp_dir/embedded-key-$suffix.gpg"
   key_identity "$tmp_dir/embedded-key-$suffix.gpg" "$label embedded"
+}
+
+verify_rpm_repository_key() {
+  local rpm_file="$1"
+  local rpm_file_list="$2"
+  local logical_arch="$3"
+  local rpm_scripts embedded_key_lines embedded_line embedded_idx=0 rpm_gpg_paths expected_rpm_key_path extract_dir idx=0 rpm_key_path extracted_key
+
+  rpm_scripts="$(rpm -qp --scripts "$rpm_file")"
+  embedded_key_lines="$(grep -E '^SIGNING_KEY_BASE64=' <<< "$rpm_scripts" || true)"
+  rpm_gpg_paths="$(grep -E '^/etc/pki/rpm-gpg/.+' "$rpm_file_list" || true)"
+  expected_rpm_key_path="/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-${expected_key_fingerprint}.asc"
+
+  if [[ -z "$embedded_key_lines" ]] && ! grep -Fxq "$expected_rpm_key_path" <<< "$rpm_gpg_paths"; then
+    echo "RPM $logical_arch does not embed the Codex Linux repository key." >&2
+    exit 1
+  fi
+
+  if [[ -n "$embedded_key_lines" ]]; then
+    while IFS= read -r embedded_line; do
+      [[ -n "$embedded_line" ]] || continue
+      if [[ ! "$embedded_line" =~ ^SIGNING_KEY_BASE64=\'([^\']+)\'$ ]]; then
+        echo "RPM $logical_arch has malformed SIGNING_KEY_BASE64 assignment." >&2
+        exit 1
+      fi
+      embedded_idx=$((embedded_idx + 1))
+      verify_embedded_key "${BASH_REMATCH[1]}" "RPM $logical_arch" "rpm-$logical_arch-$embedded_idx"
+    done <<< "$embedded_key_lines"
+  fi
+
+  if [[ -n "$rpm_gpg_paths" ]]; then
+    extract_dir="$tmp_dir/rpm-extract-$logical_arch"
+    mkdir -p "$extract_dir"
+    rpm2cpio "$rpm_file" | (
+      cd "$extract_dir"
+      cpio -id --quiet './etc/pki/rpm-gpg/*' 'etc/pki/rpm-gpg/*'
+    )
+    while IFS= read -r rpm_key_path; do
+      [[ -n "$rpm_key_path" ]] || continue
+      if [[ ! "$rpm_key_path" =~ ^/etc/pki/rpm-gpg/[A-Za-z0-9._-]+$ ]]; then
+        echo "RPM $logical_arch has unexpected /etc/pki/rpm-gpg entry: $rpm_key_path" >&2
+        exit 1
+      fi
+      extracted_key="$extract_dir${rpm_key_path}"
+      if [[ ! -f "$extracted_key" || -L "$extracted_key" ]]; then
+        echo "RPM $logical_arch packaged key is missing or not a regular file: $rpm_key_path" >&2
+        exit 1
+      fi
+      idx=$((idx + 1))
+      if grep -Fq -- '-----BEGIN PGP PUBLIC KEY BLOCK-----' "$extracted_key"; then
+        tr -d '\r' < "$extracted_key" | awk '
+          /^-----BEGIN PGP PUBLIC KEY BLOCK-----$/ { b++ }
+          /^-----END PGP PUBLIC KEY BLOCK-----$/ { e++ }
+          END { exit !(b == 1 && e == 1) }
+        ' || {
+          echo "RPM $logical_arch packaged key has invalid PGP armor framing: $rpm_key_path" >&2
+          exit 1
+        }
+        gpg --homedir "$tmp_dir/gnupg" --batch --yes --dearmor < "$extracted_key" > "$tmp_dir/rpm-key-$logical_arch-$idx.gpg" 2>/dev/null || {
+          echo "RPM $logical_arch packaged ($rpm_key_path) repository signing key identity mismatch." >&2
+          exit 1
+        }
+        key_identity "$tmp_dir/rpm-key-$logical_arch-$idx.gpg" "RPM $logical_arch packaged ($rpm_key_path)"
+      else
+        key_identity "$extracted_key" "RPM $logical_arch packaged ($rpm_key_path)"
+      fi
+    done <<< "$rpm_gpg_paths"
+  fi
 }
 
 while IFS=$'\t' read -r logical_arch format file_name expected_arch expected_sha; do
@@ -184,8 +252,7 @@ while IFS=$'\t' read -r logical_arch format file_name expected_arch expected_sha
       echo "RPM package is missing /usr/lib/chatgpt/codex-launcher: $file_name" >&2
       exit 1
     }
-    embedded_key_b64="$(rpm -qp --scripts "$file" | sed -n "s/^SIGNING_KEY_BASE64='\(.*\)'$/\1/p" | head -n 1)"
-    verify_embedded_key "$embedded_key_b64" "RPM $logical_arch" "rpm-$logical_arch"
+    verify_rpm_repository_key "$file" "$rpm_file_list" "$logical_arch"
     signature_output="$(rpmkeys --dbpath "$tmp_dir/rpmdb" --checksig "$file")"
     grep -Eq 'digests signatures OK|digests OK' <<< "$signature_output" || {
       echo "RPM signature verification failed for $file_name: $signature_output" >&2
