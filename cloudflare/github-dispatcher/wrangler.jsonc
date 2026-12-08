@@ -13,9 +13,9 @@
   // Worker source lives in Wangnov/agents-mirror-kit (workers/github-dispatcher);
   // this file is the per-instance deployment config. Deploy by copying it next
   // to the kit worker's src/ and running `npx wrangler deploy` there.
-  // The instance dispatches mirror.yml for codex-app-mirror and agents-cli-mirror.
+  // The instance dispatches mirror.yml for codex-app-mirror.
   "vars": {
-    "DISPATCH_TARGETS": "[{\"owner\":\"Wangnov\",\"repo\":\"codex-app-mirror\",\"inputs\":{\"force_release\":\"false\"}},{\"owner\":\"Wangnov\",\"repo\":\"agents-cli-mirror\"}]"
+    "DISPATCH_TARGETS": "[{\"owner\":\"Wangnov\",\"repo\":\"codex-app-mirror\",\"inputs\":{\"force_release\":\"false\"}}]"
   },
   "secrets": {
     "required": ["GITHUB_TOKEN"]
