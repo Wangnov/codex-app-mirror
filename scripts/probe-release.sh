@@ -843,10 +843,6 @@ public_mirror_objects_match() {
   fi
 
   if public_mirror_object_size_matches \
-      "public mirror Windows alias" \
-      "latest/win" \
-      "$(jq -r '.sources.windows.contentLength // 0' "$manifest")" &&
-    public_mirror_object_size_matches \
       "public mirror Windows x64 alias" \
       "latest/win-x64" \
       "$(jq -r '.sources.windows.architectures.x64.contentLength // .sources.windows.contentLength // 0' "$manifest")" &&

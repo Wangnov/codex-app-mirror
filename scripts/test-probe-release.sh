@@ -629,7 +629,7 @@ curl_log="$tmp_dir/curl-origin.log"
 )
 grep -F "should_release=false" "$tmp_dir/origin-head-output.txt"
 test "$(grep -c 'GET https://codexapp.agentsmirror.com/latest/manifest' "$curl_log")" = "1"
-grep -Fq 'HEAD https://codexapp-r2.agentsmirror.test/latest/win?' "$curl_log"
+grep -Fq 'HEAD https://codexapp-r2.agentsmirror.test/latest/win-x64?' "$curl_log"
 grep -Fq 'HEAD https://codexapp-r2.agentsmirror.test/latest/mac/arm64/Codex-darwin-arm64-1.2.3.zip?' "$curl_log"
 if grep -Fq 'RANGE https://codexapp' "$curl_log"; then
   echo "Expected public mirror object checks to use HEAD without falling back to RANGE when HEAD succeeds" >&2
@@ -657,6 +657,6 @@ curl_fallback_log="$tmp_dir/curl-fallback.log"
     scripts/probe-release.sh > "$tmp_dir/fallback-range-output.txt"
 )
 grep -F "should_release=false" "$tmp_dir/fallback-range-output.txt"
-grep -Fq 'RANGE https://codexapp.agentsmirror.com/latest/win?' "$curl_fallback_log"
+grep -Fq 'RANGE https://codexapp.agentsmirror.com/latest/win-x64?' "$curl_fallback_log"
 
 echo "probe-release fixture test PASS"

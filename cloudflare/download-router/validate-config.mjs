@@ -198,6 +198,15 @@ async function run(path, { country = "US", method = "GET", secondary = false, he
   assert.deepEqual(r.points[0].blobs.slice(0, 4), ["global", "US", "installer", "/latest/win-x64"]);
   assert.equal(r.points[0].blobs[5], "curl/8.13.0");
   assert.equal(r.points[0].blobs.length, 8);
+
+  const legacyWinGlobal = await run("/latest/win", { headers: { "User-Agent": "curl/8.13.0" } });
+  assert.equal(legacyWinGlobal.status, 302);
+  assert.equal(legacyWinGlobal.location, `${GLOBAL}/latest/win-x64`);
+  assert.deepEqual(legacyWinGlobal.points[0].blobs.slice(0, 4), ["global", "US", "installer", "/latest/win"]);
+
+  const legacyWinCn = await run("/latest/win", { country: "CN", secondary: true });
+  assert.equal(legacyWinCn.status, 302);
+  assert.equal(new URL(legacyWinCn.location).pathname, "/secondary-bucket/edge/latest/win-x64");
 }
 
 // Metadata path: allowed, not counted in download analytics, uses shorter metadata TTL on CN.

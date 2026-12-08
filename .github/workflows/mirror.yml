@@ -300,7 +300,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: Wangnov/agents-mirror-kit
-          ref: v0.3.4
+          ref: v0.3.5
           path: .mirror-kit
 
       - name: Download macOS release artifacts
@@ -764,7 +764,6 @@ jobs:
 
           bash .mirror-kit/scripts/sync-r2.sh --object "$R2_BUCKET_NAME" latest/mac-arm64 "$mac_arm64" Codex-mac-arm64.dmg
           bash .mirror-kit/scripts/sync-r2.sh --object "$R2_BUCKET_NAME" latest/mac-intel "$mac_intel" Codex-mac-intel.dmg
-          bash .mirror-kit/scripts/sync-r2.sh --object "$R2_BUCKET_NAME" latest/win "$win_x64_msix" Codex-Windows-x64.msix
           bash .mirror-kit/scripts/sync-r2.sh --object "$R2_BUCKET_NAME" latest/win-x64 "$win_x64_msix" Codex-Windows-x64.msix
           if [[ "$win_arm64_alias_source" == "true" && -n "$win_arm64_msix" && -f "$win_arm64_msix" ]]; then
             bash .mirror-kit/scripts/sync-r2.sh --object "$R2_BUCKET_NAME" latest/win-arm64 "$win_arm64_msix" Codex-Windows-arm64.msix
